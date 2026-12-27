@@ -158,6 +158,40 @@ TEST_FUNC(RtlUpcaseUnicodeString)
         }
     }
 
+    // Test #7: The allocation fails while all available memory is in use.
+    // The 64 KB source makes the kernel need new pages, not space left in a pool page.
+    static WCHAR big_buf[0x7FFF];
+    for (unsigned c = 0; c < ARRAY_SIZE(big_buf); c++) {
+        big_buf[c] = L'a';
+    }
+    UNICODE_STRING big_str = { .Length = sizeof(big_buf), .MaximumLength = sizeof(big_buf), .Buffer = big_buf };
+    MM_STATISTICS stats = { .Length = sizeof(MM_STATISTICS) };
+    NTSTATUS stats_status = MmQueryStatistics(&stats);
+    GEN_CHECK(stats_status, ==, STATUS_SUCCESS, "MmQueryStatistics");
+    // Take blocks until none is left, halving the size after each failure. Each block holds the previous one's address.
+    void* blocks = NULL;
+    SIZE_T block_size = stats.AvailablePages * PAGE_SIZE;
+    while (block_size >= PAGE_SIZE) {
+        void** block = malloc(block_size);
+        if (!block) {
+            block_size /= 2;
+            continue;
+        }
+        *block = blocks;
+        blocks = block;
+    }
+    UNICODE_STRING alloc_str = { 0 };
+    NTSTATUS status = RtlUpcaseUnicodeString(&alloc_str, &big_str, TRUE);
+    if (NT_SUCCESS(status)) {
+        RtlFreeUnicodeString(&alloc_str);
+    }
+    while (blocks) {
+        void* next = *(void**)blocks;
+        free(blocks);
+        blocks = next;
+    }
+    GEN_CHECK(status, ==, STATUS_NO_MEMORY, "out_of_memory_status");
+
     TEST_END();
 }
 
